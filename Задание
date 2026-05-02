@@ -1,0 +1,254 @@
+import numpy as np
+dtypestruct=np.dtype([('ts',np.int32),('store_id',np.int16),('amt',np.float32),('items', np.uint8), ('disc', np.float32),('pay_type', np.uint8)])
+data=np.genfromtxt('data.csv', delimiter=',', dtype=dtypestruct, skip_header=1)
+print("Кол-во строк: ", data.shape[0])
+print("Размер массива в байтах: ", data.nbytes)
+print("Размер массива в мегабайтах: ", data.nbytes/(1024**2))
+
+num=['amt','disc']
+total=data.shape[0]
+nan=0
+inf=0
+for field in num:
+  colonca=data[field]
+  nan=nan+np.sum(np.isnan(colonca))
+  inf=inf+np.sum(np.isinf(colonca))
+totalcount=nan+inf
+pct=100*totalcount/(len(num)*total)
+print("Кол-во NaN: ", nan)
+print("Кол-во Inf: ", inf)
+print("Проценты", pct)
+if pct>3:
+  print("ПРЕДУПРЕЖДЕНИЕ: кол-во NaN и Inf больше трёх процентов")
+
+
+sm=np.where(np.isnan(data['disc']))[0]
+print("Индексы строк, где disc= nan",sm)
+print("Значемния items для таких строк",data['items'][sm])
+print(np.sum(np.isnan(data['disc'])))
+
+un=np.unique(data['pay_type'])
+print("Уникальн",un)
+
+
+#2
+mamt=data['amt']<0
+mitems=data['items']<1
+mdisc=(data['disc']<0) | (data['disc']>0.8)
+
+countamt=np.sum(mamt)
+countitems=np.sum(mitems)
+countdisc=np.sum(mdisc)
+
+print("Кол-во отриц. сумм и их доля: ", countamt,", ",(100*countamt/len(data)))
+print("Кол-во чеков без товара и их доля: ", countitems,", ", (100*countitems/len(data)))
+print("Кол-во скидок вне диапазона [0;0.8] и их доля: ", countdisc,", ",(100*countdisc/len(data)))
+
+data=data[~mamt]# маска, гле сумма не отрицательная
+data['items']=np.clip(data['items'],1,None)#минимальное значение 1, максимального нет, всё, что ниже 1 станет 1
+data['disc']=np.clip(data['disc'],0,0.8)#тот же принцип, всё, что ниже 0 станет 0, всё, что выше 0.8 станет 0.8
+mnan=np.isnan(data['amt'])| np.isnan(data['disc'])
+data=data[~mnan]
+print("Размер) после удаления nan строк: ", data.shape[0])
+
+#3
+store=np.unique(data['store_id'])
+group=len(store)
+groupamtsum=np.zeros(group,dtype=np.float32)
+groupitems=np.zeros(group,dtype=np.float32)
+groupsize=np.zeros(group,dtype=np.int32)
+for i,sid in enumerate(store):
+  m=data['store_id']==sid
+  groupsize[i]=np.sum(m)#Кол-во чеков в магазине
+  groupamtsum[i]=np.sum(data['amt'][m])#общая выручка магазина
+  groupitems[i]=np.mean(data['items'][m])#среднее число товаров в чеке магазина
+for i in range(min(5,group)):
+  print("Магазин: ", store[i])
+  print("Оборот: ", groupamtsum[i])
+  print("Среднее число товаров: ", groupitems[i])
+  print("Число чеков: ",groupsize[i])
+
+amtnorm=np.zeros_like(data['amt'], dtype=np.float32)
+for i,sid in enumerate(store):
+  m=data['store_id']==sid
+  gramt=data['amt'][m]#все суммы чеков магазина
+  meangr=np.mean(gramt)
+  stdgr=np.std(gramt)
+  amtnorm[m]=(gramt-meangr)/(stdgr+1e-8)#чтобы случайно не поделить на ноль
+
+newdtype= np.dtype(data.dtype.descr+[('amt_z',np.float32)])#добавили поле (amt_z,np.float32)
+dataz=np.empty(data.shape,dtype=newdtype)#выделили новый массив
+for name in data.dtype.names:#копируем все старые поля
+  dataz[name]=data[name]
+dataz['amt_z']=amtnorm#добавим нормализованный столбец
+data=dataz
+#4
+k=100
+amt=data['amt'].astype(np.float64)#для избежания переполнения float32
+cumsum=np.cumsum(np.insert(amt,0,0))#вычисляет кумулятивную сумму
+movingsum=(cumsum[k:]-cumsum[:-k])#без первых k-1 записей
+
+movingsumfll=np.empty(len(amt), dtype=np.float64)
+movingsumfll[:k-1]=np.nan
+movingsumfll[k-1:]=movingsum
+print("Последние 10 значений скользящей суммы без начальных nan: ")
+print(movingsumfll[-10:])
+amtdif=np.diff(amt)#вычисляющая  разность между соседними элементами массива a[i+1]-a[i]
+absdiff=np.abs(amtdif)
+newdtype=np.dtype(data.dtype.descr+[('amt_moving_sum',np.float32),('amt_diff', np.float32),('amt_abs_diff',np.float32)])
+#Массивы для разностей длинной N в которых первый элемент=0
+amtdifffl=np.zeros(len(data), dtype=np.float32)
+amtdifffl[1:]=amtdif
+absdifffl=np.zeros(len(data),dtype=np.float32)
+absdifffl[1:]=absdiff
+dataext=np.empty(data.shape, dtype=newdtype)#Создаем расширенный массив
+for name in data.dtype.names:#Копируем старые поля
+  dataext[name]=data[name]
+dataext['amt_moving_sum']=movingsumfll.astype(np.float32)
+dataext['amt_diff']=amtdifffl
+dataext['amt_abs_diff']=absdifffl
+#Заменим исх. массив
+data=dataext
+print("Поля добавлены, новый размер: ", data.shape)
+#5
+avgprice=np.where(data['items']>0,data['amt']/data['items'].astype(np.float32),0.0)#Вычисление средней цены одного товара без деления на нолль
+discrb=data['amt']*data['disc']#Скидка в рубл.
+avgprice=np.where(np.isinf(avgprice),0.0,avgprice)#Заменим возможные inf на ноль
+discrb=np.where(np.isinf(discrb),0.0,discrb)
+avgprice=np.nan_to_num(avgprice,nan=0.0)#Также nan на ноль
+discrb=np.nan_to_num(discrb,nan=0.0)
+
+newdtype=np.dtype(data.dtype.descr+[('avgprice',np.float32),('discrb',np.float32)])#Расширенный dtype
+datanew=np.empty(data.shape,dtype=newdtype)
+
+for name in data.dtype.names:#Копируем старые поля
+  datanew[name]=data[name]
+datanew['avgprice']=avgprice#Заполняем новые поля
+datanew['discrb']=discrb
+data=datanew
+print("Пример новых признаков")
+print("avgprice: ", data['avgprice'][:5])
+print("discrb: ", data['discrb'][:5])
+
+#6
+mdisc=data['disc']>0#Маска для строк у  которых скидка>0
+storid=np.unique(data['store_id'])
+ngroup=len(storid)
+
+cmean=np.zeros(ngroup,dtype=np.float32)
+cmedian=np.zeros(ngroup,dtype=np.float32)
+cond=np.zeros(ngroup,dtype=np.float32)
+for i,sid in enumerate(storid):
+  mstor=data['store_id']==sid# магазин
+  m=mstor & mdisc#магазин и скидка
+  summamt=data['amt'][m]
+
+  if len(summamt)>0:
+    cmean[i]=np.mean(summamt)#Средняя сумма чека со скидкой в конкрет. магазине
+    cmedian[i]=np.median(summamt)#медианная сумма(середина или ср. ариф. двух центральных, если кол-во чётное)
+    cond[i]=np.percentile(summamt,90)# Вычисляем 90й перцентиль
+  else:
+    cmean[i]=np.nan
+    cmedian[i]=np.nan
+    cond[i]=np.nan
+table=np.column_stack([storid.astype(np.float32), cmean,cmedian])
+print("Первые 5 строк (store_id, mean, median) для чеков со скидкой")
+print(table[:5])
+
+#7
+amts=data['amt'].astype(np.float64)#текущие суммы
+amtl1=np.roll(amts,1)#сдвигаем на 1
+amtl1[0]=np.nan#Так как у первого эл-та нет предыдущего
+
+diffl=amts-amtl1
+diffl[0]=0
+
+sign=np.sign(diffl)
+unique,countsign=np.unique(sign,return_counts=True)
+print("Распределение знаков(текущий-предыдщий): ")
+for s,c in zip(unique,countsign):
+  if s== -1:
+    l="упало"
+  elif s== 0:
+    l="без изменений"
+  else:
+    l="выросло"
+  print(" %s: %d раз (%.1f%%)" % (l, c, 100.0*c/len(sign)))
+
+newdtype=np.dtype(data.dtype.descr +[('amtl1', np.float32), ('amt_diffl', np.float32)])
+datal=np.empty(data.shape, dtype=newdtype)
+for name in data.dtype.names:
+  datal[name]=data[name]
+
+datal['amtl1']= amtl1.astype(np.float32)
+datal['amt_diffl']= diffl.astype(np.float32)
+
+data=datal
+print("Лаговые признаки добавлены, новый размер: ", data.shape)
+
+#8
+storeids=np.unique(data['store_id'])#находим не повторяющиеся номера магазинов
+ngroup=len(storeids)#узнаем их количество
+
+replacedcount=np.zeros(ngroup,dtype=np.int32)
+
+for i,s in enumerate(storeids):
+  m=data['store_id']==s
+  grp=data['amt'][m].astype(np.float64)
+
+  q1=np.percentile(grp,25)
+  q3=np.percentile(grp,75)
+  iqr=q3-q1
+  low=q1-1.5*iqr
+  up=q3+1.5*iqr
+
+  outl=(grp<low)|(grp>up)
+  noutl=np.sum(outl)
+  replacedcount[i]=noutl
+
+  if noutl>0:
+    med=np.median(grp)#медиана
+    idgrp=np.where(m)[0]#индексы выбросов
+    idout=idgrp[outl]
+    data['amt'][idout]=med #замена на медиану
+
+totrep=np.sum(replacedcount)
+totrec=data.shape[0]
+print("Кол-во заменённых выбросов: ",totrep)
+print("Доля изменённых запесей: ", 100*totrep/totrec)
+print("Кол-во замен в первых 10-ти магазинах", replacedcount[:10])
+
+#9
+mitem=data['items']>200 #если товаров в одном чеке >200
+
+valpay=np.array([1,2,3],dtype=data['pay_type'].dtype)#normpay должен быть 1,2 или 3
+normpay=~np.isin(data['pay_type'],valpay)
+
+mdiscskid=(data['disc']>0.5)&(data['amt']<100)#если скидка больше 50 процентов, а чек на 100руб
+
+ob=mitem|normpay|mdiscskid#Все нарушения
+total=np.sum(ob)
+print("Общее кол-во нарушений: ", total)
+print("Доля нарушений: ", 100*total/data.shape[0])
+
+data['items']=np.where(mitem,200,data['items'])#ограничение в кол-ве товаров
+data['pay_type']=np.where(normpay,1,data['pay_type'])#замена неоректного способа на наличные
+data['disc']=np.where(mdiscskid,0.0,data['disc'])#обнуляем скидку товаров, цена которых <100
+if 'discrb' in data.dtype.names:
+  data['discrb']=data['amt']*data['disc']
+
+#10
+paytypes,counts=np.unique(data['pay_type'], return_counts=True)
+total=data.shape[0]
+rare=0.01*total
+mrare=np.isin(data['pay_type'],paytypes[counts<rare])#проверяем есть ли редкие категории в paytype
+print("Категории менее 1-го процента: ", paytypes[counts<rare])
+print("Записей в этих категориях: ", np.sum(mrare),"(",np.mean(mrare)*100,")")
+
+data['pay_type']=np.where(mrare,0,data['pay_type'])
+print("Редкие категории обьединены в OHTER, их код 0")
+print(data[:10])
+
+
+
+np.savetxt('dataf.csv', data, delimiter=',',header=','.join(data.dtype.names), comments='', fmt='%s')#Сохраняем итоговый файл
